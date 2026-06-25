@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/json"
 	"fmt"
 	"net"
 	"net/http"
@@ -615,6 +616,49 @@ func (d *driver) StorageChanged(cr *imageregistryv1.Config) bool {
 	return false
 }
 
+func arnPartitionForRegion(region string) string {
+	resolver := endpoints.DefaultResolver()
+	partitions := resolver.(endpoints.EnumPartitions).Partitions()
+	p, ok := endpoints.PartitionForRegion(partitions, region)
+	if !ok {
+		return "aws"
+	}
+	return p.ID()
+}
+
+func buildSecureTransportPolicy(bucket, region string) (string, error) {
+	partition := arnPartitionForRegion(region)
+	bucketARN := fmt.Sprintf("arn:%s:s3:::%s", partition, bucket)
+	objectsARN := fmt.Sprintf("arn:%s:s3:::%s/*", partition, bucket)
+
+	policy := map[string]interface{}{
+		"Version": "2012-10-17",
+		"Statement": []map[string]interface{}{
+			{
+				"Sid":       "DenyNonSecureTransport",
+				"Effect":    "Deny",
+				"Principal": "*",
+				"Action":    "s3:*",
+				"Resource": []string{
+					bucketARN,
+					objectsARN,
+				},
+				"Condition": map[string]interface{}{
+					"Bool": map[string]string{
+						"aws:SecureTransport": "false",
+					},
+				},
+			},
+		},
+	}
+
+	policyBytes, err := json.Marshal(policy)
+	if err != nil {
+		return "", fmt.Errorf("failed to marshal bucket policy: %w", err)
+	}
+	return string(policyBytes), nil
+}
+
 // CreateStorage attempts to create an s3 bucket
 // and apply any provided tags
 func (d *driver) CreateStorage(cr *imageregistryv1.Config) error {
@@ -746,6 +790,28 @@ func (d *driver) CreateStorage(cr *imageregistryv1.Config) error {
 				S3: d.Config.DeepCopy(),
 			}
 			cr.Spec.Storage.S3 = d.Config.DeepCopy()
+		}
+	}
+
+	// Enforce HTTPS-only access via bucket policy
+	if cr.Spec.Storage.ManagementState == imageregistryv1.StorageManagementStateManaged {
+		policyJSON, err := buildSecureTransportPolicy(d.Config.Bucket, d.Config.Region)
+		if err != nil {
+			util.UpdateCondition(cr, defaults.StorageSecureTransportEnforced, operatorapi.ConditionFalse, "Policy Build Error", err.Error())
+		} else {
+			_, err = svc.PutBucketPolicyWithContext(d.Context, &s3.PutBucketPolicyInput{
+				Bucket: aws.String(d.Config.Bucket),
+				Policy: aws.String(policyJSON),
+			})
+			if err != nil {
+				if aerr, ok := err.(awserr.Error); ok {
+					util.UpdateCondition(cr, defaults.StorageSecureTransportEnforced, operatorapi.ConditionFalse, aerr.Code(), aerr.Error())
+				} else {
+					util.UpdateCondition(cr, defaults.StorageSecureTransportEnforced, operatorapi.ConditionFalse, "Unknown Error Occurred", err.Error())
+				}
+			} else {
+				util.UpdateCondition(cr, defaults.StorageSecureTransportEnforced, operatorapi.ConditionTrue, "Secure Transport Enforced", "HTTPS-only bucket policy was successfully applied to the S3 bucket")
+			}
 		}
 	}
 

@@ -87,6 +87,10 @@ const (
 	// medium is configured to automatically cleanup incomplete uploads
 	StorageIncompleteUploadCleanupEnabled = "StorageIncompleteUploadCleanupEnabled"
 
+	// StorageSecureTransportEnforced denotes whether or not the registry storage medium
+	// has a bucket policy enforcing HTTPS-only (TLS) access
+	StorageSecureTransportEnforced = "StorageSecureTransportEnforced"
+
 	// VersionAnnotation reflects the version of the registry that this deployment
 	// is running.
 	VersionAnnotation = "release.openshift.io/version"

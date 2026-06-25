@@ -2,6 +2,7 @@ package e2e
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"reflect"
@@ -286,6 +287,38 @@ func TestAWSDefaults(t *testing.T) {
 		}
 		if !found {
 			t.Errorf("s3 lifecycle rule was either not found or was not correct: wanted \"%#v\": looked in %#v", wantedRule, getBucketLifecycleConfigurationResult)
+		}
+	}
+
+	// Check that the S3 bucket has the HTTPS-only enforcement policy
+	getBucketPolicyResult, err := svc.GetBucketPolicy(&s3.GetBucketPolicyInput{
+		Bucket: aws.String(cr.Spec.Storage.S3.Bucket),
+	})
+	if err != nil {
+		t.Errorf("unable to get bucket policy for S3 bucket: %#v", err)
+	} else if getBucketPolicyResult.Policy == nil || *getBucketPolicyResult.Policy == "" {
+		t.Error("expected a bucket policy to be set, but got empty policy")
+	} else {
+		var policy map[string]interface{}
+		if err := json.Unmarshal([]byte(*getBucketPolicyResult.Policy), &policy); err != nil {
+			t.Errorf("unable to parse bucket policy JSON: %v", err)
+		} else {
+			statements, ok := policy["Statement"].([]interface{})
+			if !ok || len(statements) == 0 {
+				t.Error("bucket policy has no statements")
+			} else {
+				found := false
+				for _, stmt := range statements {
+					s, ok := stmt.(map[string]interface{})
+					if ok && s["Sid"] == "DenyNonSecureTransport" {
+						found = true
+						break
+					}
+				}
+				if !found {
+					t.Errorf("bucket policy does not contain DenyNonSecureTransport statement: %s", *getBucketPolicyResult.Policy)
+				}
+			}
 		}
 	}
 

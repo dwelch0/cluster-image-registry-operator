@@ -3,6 +3,7 @@ package s3
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"encoding/xml"
 	"fmt"
 	"io"
@@ -982,6 +983,100 @@ func TestCreateStorageDeterministicNaming(t *testing.T) {
 
 			if config.Spec.Storage.ManagementState == "" {
 				t.Error("expected ManagementState to be set, got empty")
+			}
+		})
+	}
+}
+
+func TestArnPartitionForRegion(t *testing.T) {
+	testCases := []struct {
+		region    string
+		partition string
+	}{
+		{region: "us-east-1", partition: "aws"},
+		{region: "us-west-2", partition: "aws"},
+		{region: "eu-west-1", partition: "aws"},
+		{region: "us-gov-east-1", partition: "aws-us-gov"},
+		{region: "us-gov-west-1", partition: "aws-us-gov"},
+		{region: "cn-north-1", partition: "aws-cn"},
+		{region: "us-iso-east-1", partition: "aws-iso"},
+		{region: "us-isob-east-1", partition: "aws-iso-b"},
+		{region: "unknown-region-1", partition: "aws"},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.region, func(t *testing.T) {
+			got := arnPartitionForRegion(tc.region)
+			if got != tc.partition {
+				t.Errorf("arnPartitionForRegion(%q) = %q, want %q", tc.region, got, tc.partition)
+			}
+		})
+	}
+}
+
+func TestBuildSecureTransportPolicy(t *testing.T) {
+	testCases := []struct {
+		name       string
+		bucket     string
+		region     string
+		wantBucket string
+		wantArn    string
+	}{
+		{
+			name:       "standard region",
+			bucket:     "my-registry-bucket",
+			region:     "us-east-1",
+			wantBucket: "my-registry-bucket",
+			wantArn:    "arn:aws:s3:::my-registry-bucket",
+		},
+		{
+			name:       "govcloud region",
+			bucket:     "govcloud-bucket",
+			region:     "us-gov-west-1",
+			wantBucket: "govcloud-bucket",
+			wantArn:    "arn:aws-us-gov:s3:::govcloud-bucket",
+		},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			policyStr, err := buildSecureTransportPolicy(tc.bucket, tc.region)
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+
+			var policy map[string]interface{}
+			if err := json.Unmarshal([]byte(policyStr), &policy); err != nil {
+				t.Fatalf("failed to parse policy JSON: %v", err)
+			}
+
+			if policy["Version"] != "2012-10-17" {
+				t.Errorf("expected Version 2012-10-17, got %v", policy["Version"])
+			}
+
+			statements, ok := policy["Statement"].([]interface{})
+			if !ok || len(statements) != 1 {
+				t.Fatalf("expected exactly 1 statement, got %v", policy["Statement"])
+			}
+
+			stmt := statements[0].(map[string]interface{})
+			if stmt["Sid"] != "DenyNonSecureTransport" {
+				t.Errorf("expected Sid DenyNonSecureTransport, got %v", stmt["Sid"])
+			}
+			if stmt["Effect"] != "Deny" {
+				t.Errorf("expected Effect Deny, got %v", stmt["Effect"])
+			}
+			if stmt["Action"] != "s3:*" {
+				t.Errorf("expected Action s3:*, got %v", stmt["Action"])
+			}
+
+			resources, ok := stmt["Resource"].([]interface{})
+			if !ok || len(resources) != 2 {
+				t.Fatalf("expected 2 resources, got %v", stmt["Resource"])
+			}
+			if resources[0] != tc.wantArn {
+				t.Errorf("expected bucket ARN %q, got %v", tc.wantArn, resources[0])
+			}
+			if resources[1] != tc.wantArn+"/*" {
+				t.Errorf("expected objects ARN %q, got %v", tc.wantArn+"/*", resources[1])
 			}
 		})
 	}
